@@ -5,6 +5,7 @@
 import logfire
 import os
 from dotenv import load_dotenv
+from typing import Optional
 
 load_dotenv()
 logfire.configure(token=os.getenv("LOGFIRE_TOKEN"))
@@ -22,6 +23,7 @@ app = FastAPI(title="Enterprise Agentic RAG API")
 
 class QueryRequest(BaseModel):
     q: str
+    thread_id: Optional[str]= "default_user"
 
 
 @app.get("/")
@@ -48,7 +50,7 @@ def query(request: QueryRequest):
     No conversation memory yet — every call starts from a blank slate.
     """
     q = request.q
-
+    thread_id = request.thread_id
     initial_state = {
         "messages": [{"role": "user", "content": q}],
         "current_query": q,
@@ -56,9 +58,9 @@ def query(request: QueryRequest):
         "plan": ["Start"],
         "status": "Initializing Graph..."
     }
-
+    config = {"configurable": {"thread_id": thread_id}}
     try:
-        final_output = rag_agent.invoke(initial_state)
+        final_output = rag_agent.invoke(initial_state, config=config)
 
         return {
             "question": q,
