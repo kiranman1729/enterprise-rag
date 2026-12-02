@@ -1,7 +1,7 @@
 # ==============================================================================
 # ENTERPRISE AGENTIC RAG - REQUIREMENTS (Local, No GCP)
 # ==============================================================================
-# Stage 2 — Basic RAG. Grows one stage at a time as the course progresses.
+# Stage 5 — LLM Gateway (Cloudflare AI Gateway). Grows one stage at a time as the course progresses.
 
 # --- CORE API & WEB FRAMEWORK ---
 fastapi                     # High-performance web framework for the API
@@ -43,3 +43,7 @@ loguru                      # Enhanced logging for Python
 nemoguardrails              # NVIDIA NeMo Guardrails for input/output safety rails
 langchain-nvidia-ai-endpoints # LangChain integration with NVIDIA AI Endpoints
 langchain-google-vertexai   # Required shim for NeMo Guardrails internal import (no GCP credentials needed)
+
+# --- LLM GATEWAY (CLOUDFLARE AI GATEWAY) ---
+langchain-openai            # OpenAI-compatible LangChain chat model, pointed at the gateway (planner)
+openai                      # OpenAI SDK used by the responder to read gateway headers (cache HIT, model)

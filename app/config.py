@@ -32,12 +32,19 @@ class Settings:
     PROMPT_GUARD_MODEL = "meta-llama/llama-prompt-guard-2-86m"
     PROMPT_GUARD_THRESHOLD = 0.5  # block when score > this
 
-    # --- LLM GATEWAY (PORTKEY) ---
-    PORTKEY_API_KEY = os.getenv("PORTKEY_API_KEY")
-    GROQ_SLUG =  "rag"     # primary: @rag/llama-3.3-70b-versatile
-    GROQ_SLUG_2 = "brag"  # fallback: @brag/llama-3.1-8b-instant
+    # --- LLM GATEWAY (CLOUDFLARE AI GATEWAY) ---
+    # Replaces the course's Portkey: Portkey self-signup closed after the Palo Alto
+    # Networks acquisition (2026). Planner + responder calls go through this gateway;
+    # guardrails (Prompt Guard + NeMo) still call Groq directly.
+    CF_ACCOUNT_ID = os.getenv("CF_ACCOUNT_ID")
+    CF_GATEWAY_ID = os.getenv("CF_GATEWAY_ID", "enterprise-rag")
+    CF_AIG_TOKEN = os.getenv("CF_AIG_TOKEN")              # gateway auth token ("AI Gateway: Run")
+    # Dynamic route on the gateway: groq/openai/gpt-oss-120b, on failure -> groq/openai/gpt-oss-20b
+    GATEWAY_ROUTE = "dynamic/rag-fallback"
+    GATEWAY_PRIMARY_MODEL = "openai/gpt-oss-120b"         # any other model in a reply = fallback was used
+    GATEWAY_CACHE_TTL = 3600                              # seconds an identical request is served from cache
 
-    
+
     # --- OBSERVABILITY ---
     LANGSMITH_TRACING = os.getenv("LANGSMITH_TRACING", "true")
     LANGSMITH_API_KEY = os.getenv("LANGSMITH_API_KEY")

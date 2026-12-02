@@ -1,10 +1,7 @@
 import logfire
 from app.agents.state import AgentState
 from app.config import settings
-from langchain_groq import ChatGroq
-
-# Direct Groq call — the LLM Gateway (Portkey routing/fallback/caching) arrives in a later stage
-llm = ChatGroq(api_key=settings.GROQ_API_KEY, model=settings.GROQ_MODEL, temperature=0.1)
+from app.gateway import chat_completion
 
 # Layer 3 of the guardrails: even if a message slips past the gate in main.py,
 # the answering model itself refuses to leave its scope or change persona.
@@ -90,13 +87,26 @@ def generate_node(state: AgentState):
 
     with logfire.span("✍️ LLM Synthesis"):
         try:
-            content = llm.invoke(prompt).content
+            # Plain OpenAI SDK through the gateway (not LangChain), so we can read the
+            # gateway's response headers: cache HIT/MISS and which model answered.
+            reply = chat_completion(prompt, feature="responder", temperature=0.1)
+            content = reply.content
             logfire.info("✅ Response synthesised via LLM.")
+
+            plan_update = list(state["plan"])
+            status = "Response generated."
+            if reply.cache_status == "HIT":
+                logfire.info("⚡ Gateway Cache Hit — response served from Cloudflare cache.")
+                plan_update.append("Cache: Hit ⚡")
+                status = "Cache hit — instant response."
+            if reply.model and reply.model != settings.GATEWAY_PRIMARY_MODEL:
+                logfire.warning(f"↪️ Gateway fallback used: answered by {reply.model}")
+                plan_update.append(f"Fallback model: {reply.model}")
 
             return {
                 "final_answer": content,
-                "status": "Response generated.",
-                "plan": state["plan"],
+                "status": status,
+                "plan": plan_update,
                 "messages": [{"role": "assistant", "content": content}]
             }
 
