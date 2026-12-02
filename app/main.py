@@ -5,6 +5,7 @@
 import logfire
 import os
 from dotenv import load_dotenv
+from typing import Optional
 
 load_dotenv()
 logfire.configure(token=os.getenv("LOGFIRE_TOKEN"))
@@ -12,6 +13,7 @@ logfire.configure(token=os.getenv("LOGFIRE_TOKEN"))
 # Now safe to import app modules - logfire is already active
 from fastapi import FastAPI, Response
 from app.agents.graph import rag_agent
+from app.guardrails import initialize_rails, guard
 
 from pydantic import BaseModel
 
@@ -19,9 +21,12 @@ from pydantic import BaseModel
 # Initialize FastAPI
 app = FastAPI(title="Enterprise Agentic RAG API")
 
-
+@app.on_event("startup")
+def startup_event():
+    initialize_rails()
 class QueryRequest(BaseModel):
     q: str
+    thread_id: Optional[str]= "default_user"
 
 
 @app.get("/")
@@ -48,7 +53,7 @@ def query(request: QueryRequest):
     No conversation memory yet — every call starts from a blank slate.
     """
     q = request.q
-
+    thread_id = request.thread_id
     initial_state = {
         "messages": [{"role": "user", "content": q}],
         "current_query": q,
@@ -56,9 +61,22 @@ def query(request: QueryRequest):
         "plan": ["Start"],
         "status": "Initializing Graph..."
     }
-
+    config = {"configurable": {"thread_id": thread_id}}
     try:
-        final_output = rag_agent.invoke(initial_state)
+                # Gate 1: NeMo Guardrails — blocks off-topic, jailbreaks, and handles dialog
+        rail_fired, rail_response = guard(q)
+        if rail_fired:
+            logfire.info(f"🛡️ Request blocked by guardrails | thread={thread_id}")
+            return {
+                "question": q,
+                "answer": rail_response,
+                "thought_process": ["Intent: Guardrails Fired", "Retrieval: Skipped"],
+                "status": "Blocked by guardrails.",
+                "sources": []
+            }
+
+        # Gate 2: LangGraph RAG pipeline
+        final_output = rag_agent.invoke(initial_state, config=config)
 
         return {
             "question": q,

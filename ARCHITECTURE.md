@@ -2,31 +2,68 @@
 
 This diagram grows one subgraph at a time as each lesson is introduced.
 
-## Stage 1 — Data Ingestion
+## Stage 4 — Guardrails
 
 ```mermaid
-graph LR
-    subgraph INGEST ["📥 Ingestion Pipeline"]
-        direction TB
-        LOADER["Document Loaders\nPDF · HTML · DOCX · PPTX · TXT"]
-        PARSED[("📁 processed_data/\nLocal JSON Chunks")]
-        EMB["🔢 Gemini Embeddings\ngemini-embedding-2-preview · 3072-dim"]
+graph TB
+
+    subgraph UI ["1. User Interface"]
+        direction LR
+        CHAT["Streamlit Chat UI"]
     end
-    QD[("🗄️ Qdrant Cloud\nVector DB")]
 
-    LOADER --> PARSED
-    PARSED --> EMB
-    EMB --> QD
+    subgraph SAFETY ["2. API + Safety Gate"]
+        direction LR
+        API["⚡ FastAPI  /query"]
+        GR{"🛡️ NeMo Guardrails\nBlocks · Jailbreak · Off-topic · Injection"}
+    end
 
-    classDef ingest fill:#4F46E5,stroke:#3730A3,color:#fff
-    classDef db fill:#059669,stroke:#065F46,color:#fff
-    class LOADER,PARSED,EMB ingest
-    class QD db
+    subgraph AGENT ["3. Agent Engine — LangGraph"]
+        direction LR
+        PL["🗺️ Planner Node\nIntent Classification (direct Groq)"]
+        RT["🔍 Retriever Node\nVector Search"]
+        RS["💬 Responder Node\nAnswer Generation (direct Groq)"]
+        MEM[("💾 MemorySaver\nConversation History")]
+    end
+
+    subgraph KNOWLEDGE ["4. Knowledge"]
+        direction LR
+        QD[("🗄️ Qdrant Cloud\nVector DB")]
+        FR["⚡ FlashRank\nLocal Reranker"]
+    end
+
+    CHAT -->|query| API
+    API --> GR
+    GR -->|"❌ blocked"| CHAT
+    GR -->|"✅ pass"| PL
+    PL -->|technical| RT
+    PL -->|conversational| RS
+    RT --> QD
+    QD --> FR
+    FR --> RS
+    RS --> API
+    API --> CHAT
+    RS -.-> MEM
+    MEM -.-> PL
+
+    classDef ui        fill:#2563EB,stroke:#1E40AF,color:#fff
+    classDef safety    fill:#DC2626,stroke:#991B1B,color:#fff
+    classDef agent     fill:#7C3AED,stroke:#5B21B6,color:#fff
+    classDef knowledge fill:#D97706,stroke:#92400E,color:#fff
+    classDef memory    fill:#6D28D9,stroke:#4C1D95,color:#fff
+
+    class CHAT ui
+    class API,GR safety
+    class PL,RT,RS agent
+    class QD,FR knowledge
+    class MEM memory
 ```
 
-`DATA/true_data/` is parsed by extension-specific loaders, chunked into
-~1500-character paragraph-aware pieces, saved locally, embedded with
-Gemini, and upserted into a Qdrant Cloud collection.
+The Guardrails gate sits in `main.py`, not inside the LangGraph — it's a
+pre-graph HTTP-layer check on the raw user message, called once before
+`rag_agent.invoke(...)`. It is input-only: the final LLM answer is never
+re-checked.
 
-The next stage (`stage-2-basic-rag`) adds the Agent Engine and Interface
-subgraphs that read from this vector store.
+The next stage (`stage-5-llm-gateway`) adds an LLM Gateway subgraph that
+the Planner and Responder route through — but not the guardrails
+classifier, which intentionally stays on a direct Groq call.

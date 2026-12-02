@@ -1,4 +1,5 @@
 from langgraph.graph import StateGraph, END
+from langgraph.checkpoint.memory import MemorySaver
 from app.agents.state import AgentState
 from app.agents.nodes.planner import planner_node
 from app.agents.nodes.retriever import retrieve_node
@@ -21,6 +22,8 @@ def route_planner(state: AgentState):
     """
     if state["current_query"] == "CONVERSATIONAL":
         return "responder"
+    if state["current_query"] == "OFF_TOPIC":
+        return "responder"   # skip retrieval; responder returns a fixed refusal
     return "retriever"
 
 workflow.set_entry_point("planner")
@@ -42,6 +45,5 @@ workflow.add_edge("responder", END)
 
 
 # 4. Compile the Graph
-# No memory yet — every /query call starts with a blank slate.
-# Reranking + MemorySaver both arrive in the next stage.
-rag_agent = workflow.compile()
+checkpointer = MemorySaver()
+rag_agent = workflow.compile(checkpointer=checkpointer)

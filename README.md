@@ -7,72 +7,67 @@ branch is a small, runnable step on top of the previous one.
 
 | Stage | Branch | What you'll build |
 |---|---|---|
-| **1** | **`stage-1-ingestion`** ← you are here | Parse local documents, chunk them, embed them, and index them into a vector database |
+| 1 | `stage-1-ingestion` | Parse local documents, chunk them, embed them, and index them into a vector database |
 | 2 | `stage-2-basic-rag` | A minimal FastAPI + LangGraph RAG agent — no reranking, no memory yet |
 | 3 | `stage-3-rerank-memory` | Add a local semantic reranker and multi-turn conversation memory |
-| 4 | `stage-4-guardrails` | Add an input safety gate that blocks off-topic and jailbreak attempts |
+| **4** | **`stage-4-guardrails`** ← you are here | Add an input safety gate that blocks off-topic and jailbreak attempts |
 | 5 | `stage-5-llm-gateway` | Route all LLM calls through an LLM gateway with automatic fallback and caching |
 | 6 | `stage-6-evals` | Add a RAGAS-based evaluation suite to measure the whole system |
 
 ---
 
-## Stage 1 — Data Ingestion
+## Stage 4 — Guardrails
 
-Turns raw documents in `DATA/true_data/` into searchable vectors in Qdrant.
-There is no API and no agent yet — just a standalone CLI pipeline.
+Adds a **NeMo Guardrails** input gate in front of the agent. Every `/query`
+call now checks the raw user message before it ever reaches the LangGraph
+pipeline — off-topic questions, jailbreak attempts, greetings, and
+capability questions are handled by canned dialog flows instead of being
+sent to an LLM at all.
 
+```mermaid
+graph TD
+    User((User)) --> UI[Streamlit UI]
+    UI --> API[FastAPI /query]
+    API --> Guard{NeMo Guardrails}
+    Guard -->|Blocked| UI
+    Guard -->|Pass| Planner{Planner Node}
+    Planner -->|Conversational| Responder[Responder Node]
+    Planner -->|Technical| Retriever[Retriever Node]
+    Retriever --> Reranker[FlashRank Local Reranker]
+    Reranker --> Responder
+    Responder --> UI
+    Responder -.-> Memory[(LangGraph MemorySaver)]
 ```
-DATA/true_data/*  →  loader (per file type)  →  chunker  →  processed_data/*.json
-                                                          ↘  Gemini embeddings  →  Qdrant Cloud
-```
 
-### Project structure
+This is **input-only gating** — the guard checks the user's message before
+the graph runs; it never inspects the LLM's final answer. The classifier
+behind the gate is a fast Groq model (`llama-3.1-8b-instant`), called
+directly — it is the one piece of this codebase that never moves onto the
+LLM Gateway, even after Stage 5 introduces one for the Planner/Responder.
 
-```text
-├── app/
-│   ├── config.py          # Centralized environment variable management
-│   ├── ingestion/
-│   │   ├── loaders/       # Local parsers — PDF (pypdf/pdfplumber), HTML, TXT, DOCX/PPTX
-│   │   ├── chunking/      # Paragraph-based text splitter (1500 char max)
-│   │   └── processor.py   # CLI entrypoint — parse, chunk, embed, index
-│   └── services/
-│       └── retrieval/
-│           └── embedding.py   # Gemini gemini-embedding-2-preview (3072-dim), local fallback
-├── DATA/true_data/        # Sample documents (6 files)
-└── processed_data/        # Auto-generated — parsed & chunked JSON output per document
-```
+**Still not present yet:** no LLM Gateway (Planner/Responder still call
+`ChatGroq` directly).
 
 ### 1. Install dependencies
 
 ```powershell
-python -m venv tenvv
-.\tenvv\Scripts\activate
 pip install -r requirements.txt
 ```
 
-### 2. Configure environment
-
-Copy `.env.example` to `.env` and fill in `GEMINI_API_KEY`, `QDRANT_API_KEY`,
-`QDRANT_CLUSTER_ENDPOINT` (and `LOGFIRE_TOKEN` if you want tracing).
-
-### 3. Run ingestion
+### 2. Launch the app
 
 ```powershell
-python -m app.ingestion.processor DATA/true_data true --wipe
+uvicorn app.main:app --reload --port 8000
+streamlit run ui/app.py
 ```
-
-This parses all 6 files in `DATA/true_data/`, chunks them (1500 chars,
-paragraph-aware), writes metadata to `processed_data/true/*.json`, embeds
-each chunk with Gemini, and upserts the vectors into a Qdrant collection
-named `enterprise_rag`. Pass `--wipe` to drop and recreate the collection;
-omit it to append.
 
 ### Verify it worked
 
-- `processed_data/true/` should contain 6 JSON files.
-- The Qdrant collection's point count should equal the total chunk count
-  across those 6 files (check via the Qdrant Cloud console, or
-  `QdrantClient(...).count(collection_name="enterprise_rag")`).
+- Watch the startup logs for guardrails initializing.
+- Send an off-topic or jailbreak-style message — the response should have
+  `status: "Blocked by guardrails."` and empty `sources`.
+- Send a normal technical question — it should flow through the
+  Planner/Retriever/Responder pipeline exactly as in Stage 3, unaffected.
 
-Next: check out `stage-2-basic-rag` to turn this indexed data into an
-answerable RAG agent.
+Next: check out `stage-5-llm-gateway` to route all LLM calls through a
+gateway with automatic fallback and caching.
