@@ -46,7 +46,7 @@ GATEWAY_URL = (
 
 def _gateway_headers(feature: str) -> dict:
     """Headers Cloudflare reads on every call (the Groq key itself goes in Authorization)."""
-    return {
+    headers = {
         # Gateway authentication (the gateway rejects requests without it: 401).
         "cf-aig-authorization": f"Bearer {settings.CF_AIG_TOKEN}",
         # Serve identical requests from cache for this many seconds.
@@ -56,6 +56,10 @@ def _gateway_headers(feature: str) -> dict:
         # Tag the call in the gateway logs (like the course's Portkey metadata).
         "cf-aig-metadata": json.dumps({"feature": feature}),
     }
+    if settings.GATEWAY_SKIP_CACHE:
+        # Eval runs: always ask the model, never answer from cache.
+        headers["cf-aig-skip-cache"] = "true"
+    return headers
 
 
 def get_langchain_llm(feature: str = "rag", temperature: float = 0) -> ChatOpenAI:

@@ -1,7 +1,7 @@
 # ==============================================================================
 # ENTERPRISE AGENTIC RAG - REQUIREMENTS (Local, No GCP)
 # ==============================================================================
-# Stage 5 — LLM Gateway (Cloudflare AI Gateway). Grows one stage at a time as the course progresses.
+# Stage 6 — Evals (final). Grows one stage at a time as the course progresses.
 
 # --- CORE API & WEB FRAMEWORK ---
 fastapi                     # High-performance web framework for the API
@@ -47,3 +47,9 @@ langchain-google-vertexai   # Required shim for NeMo Guardrails internal import 
 # --- LLM GATEWAY (CLOUDFLARE AI GATEWAY) ---
 langchain-openai            # OpenAI-compatible LangChain chat model, pointed at the gateway (planner)
 openai                      # OpenAI SDK used by the responder to read gateway headers (cache HIT, model)
+
+# --- EVALUATION (EVALS) ---
+# The course also lists deepeval, langfuse, pytz and langchain-community; the eval code never imports them.
+ragas                       # RAG metrics: Faithfulness, Relevancy, Context Precision/Recall, Correctness
+pandas                      # DataFrames for the eval Streamlit app's result tables
+nest-asyncio                # Lets the eval Streamlit app run the async RAGAS metrics

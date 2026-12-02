@@ -27,6 +27,15 @@ class Settings:
     GROQ_GUARD_MODEL = "openai/gpt-oss-20b"  # small, fast model for the guardrails gate (llama-3.1-8b-instant is retired on Groq)
     GROQ_FALLBACK_API_KEY = os.getenv("GROQ_FALLBACK_API_KEY")
 
+    # --- ASSISTANT SCOPE (planner off-topic rule + responder scope rules) ---
+    # Must cover everything in the knowledge base (DATA/true_data). The evals showed that a
+    # narrower list ("Kubernetes, Intel, networking") refused the Databricks and Redis questions.
+    KNOWLEDGE_SCOPE = (
+        "Kubernetes (architecture, Deployments, Jobs, CronJobs, job monitoring, pod autoscaling "
+        "with HPA/VPA, parallel work queues with Redis), Databricks job management (Jobs, CLI, "
+        "REST API, SDK), Intel hardware, and enterprise networking"
+    )
+
     # --- PROMPT-INJECTION CLASSIFIER (GROQ) ---
     # Llama Prompt Guard 2 returns a jailbreak probability (0..1) instead of chat text.
     PROMPT_GUARD_MODEL = "meta-llama/llama-prompt-guard-2-86m"
@@ -43,6 +52,9 @@ class Settings:
     GATEWAY_ROUTE = "dynamic/rag-fallback"
     GATEWAY_PRIMARY_MODEL = "openai/gpt-oss-120b"         # any other model in a reply = fallback was used
     GATEWAY_CACHE_TTL = 3600                              # seconds an identical request is served from cache
+    # Set GATEWAY_SKIP_CACHE=true when running evals, so every eval call gets a fresh model
+    # answer instead of a cached one from an earlier run.
+    GATEWAY_SKIP_CACHE = os.getenv("GATEWAY_SKIP_CACHE", "false").strip().lower() == "true"
 
 
     # --- OBSERVABILITY ---
