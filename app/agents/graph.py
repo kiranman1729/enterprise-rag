@@ -22,6 +22,8 @@ def route_planner(state: AgentState):
     """
     if state["current_query"] == "CONVERSATIONAL":
         return "responder"
+    if state["current_query"] == "OFF_TOPIC":
+        return "responder"   # skip retrieval; responder returns a fixed refusal
     return "retriever"
 
 workflow.set_entry_point("planner")
