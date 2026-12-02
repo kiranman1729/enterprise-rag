@@ -89,7 +89,17 @@ if prompt := st.chat_input("Ask about your documentation..."):
                         base_url = os.getenv("BACKEND_URL", "http://localhost:8000")
                         url = f"{base_url}/query"
                         payload = {"q": prompt, "thread_id": st.session_state.session_id}
-                        response = requests.post(url, json=payload, timeout=60)
+                        headers = {"Authorization": f"Bearer {os.getenv('RAG_API_KEY', '')}"}
+                        response = requests.post(url, json=payload, headers=headers, timeout=60)
+                        if response.status_code == 401:
+                            status.update(label="🔒 Not authorized", state="error")
+                            st.error("The backend rejected the API key. Check RAG_API_KEY in .env.")
+                            st.stop()
+                        if response.status_code == 429:
+                            wait = response.headers.get("Retry-After", "60")
+                            status.update(label="🚦 Too many requests", state="error")
+                            st.warning(f"Rate limit reached. Please try again in about {wait} seconds.")
+                            st.stop()
                         data = response.json()
                     
                     # Show Reasoning Steps from Backend

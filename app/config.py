@@ -10,11 +10,12 @@ class Settings:
 
     # --- EMBEDDING MODEL (pinned) ---
     # Ingestion and queries MUST use the same model, so there is no automatic fallback.
+    #   "jina"   -> jina-embeddings-v3 via API, 1024-dim (same as the course's deployment branch)
     #   "gemini" -> gemini-embedding-2-preview, 3072-dim
     #   "local"  -> sentence-transformers all-mpnet-base-v2, 768-dim
-    # If you change this, re-run ingestion with --wipe.
-    # "local" matches the current Qdrant collection (768-dim, ingested on 2026-11-20).
-    EMBEDDING_MODEL = "local"
+    # If you change this, re-run ingestion with --wipe (vectors from different models do not mix).
+    EMBEDDING_MODEL = "jina"
+    JINA_API_KEY = (os.getenv("JINA_API_KEY") or "").strip()   # also used for reranking
 
     # --- VECTOR DB (QDRANT) ---
     QDRANT_URL = os.getenv("QDRANT_CLUSTER_ENDPOINT")
@@ -56,6 +57,33 @@ class Settings:
     # answer instead of a cached one from an earlier run.
     GATEWAY_SKIP_CACHE = os.getenv("GATEWAY_SKIP_CACHE", "false").strip().lower() == "true"
 
+
+    # --- CONVERSATION MEMORY (Neon Postgres) ---
+    # Empty = in-memory memory (lost on restart). Set it for any deployment.
+    POSTGRES_URI = (os.getenv("POSTGRES_URI") or "").strip()
+
+    # --- RATE-LIMIT STORE (Upstash Redis) ---
+    # Shared counters for several API containers behind a load balancer. Empty = in-memory counters.
+    UPSTASH_REDIS_REST_URL = (os.getenv("UPSTASH_REDIS_REST_URL") or "").strip().rstrip("/")
+    UPSTASH_REDIS_REST_TOKEN = (os.getenv("UPSTASH_REDIS_REST_TOKEN") or "").strip()
+
+    @property
+    def redis_url(self) -> str:
+        """TLS Redis URL derived from the Upstash REST credentials (same host; the token is the password)."""
+        if not (self.UPSTASH_REDIS_REST_URL and self.UPSTASH_REDIS_REST_TOKEN):
+            return ""
+        host = self.UPSTASH_REDIS_REST_URL.replace("https://", "").replace("http://", "")
+        return f"rediss://default:{self.UPSTASH_REDIS_REST_TOKEN}@{host}:6379"
+
+    # --- API SECURITY ---
+    # Clients must send "Authorization: Bearer <RAG_API_KEY>" to /query and /graph.
+    # There is deliberately no "no key = open API" mode: main.py refuses to start without it,
+    # so a deployment that forgets the key fails loudly instead of being open to everyone.
+    RAG_API_KEY = (os.getenv("RAG_API_KEY") or "").strip()
+    # Per-client (IP) limits on /query. They protect the free Groq budget
+    # (8,000 tokens/min and 200,000 tokens/day per model; one question uses ~4-6k tokens).
+    RATE_LIMIT_PER_MINUTE = int(os.getenv("RATE_LIMIT_PER_MINUTE", "10"))
+    RATE_LIMIT_PER_DAY = int(os.getenv("RATE_LIMIT_PER_DAY", "100"))
 
     # --- OBSERVABILITY ---
     LANGSMITH_TRACING = os.getenv("LANGSMITH_TRACING", "true")

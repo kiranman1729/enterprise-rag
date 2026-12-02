@@ -14,6 +14,15 @@ try:
 except Exception:
     LOGFIRE_STATUS = "Standby (No Token)"
 
+
+def _secret(name: str, default: str = "") -> str:
+    """Streamlit Cloud secret, else environment variable (works without a secrets.toml file)."""
+    try:
+        value = st.secrets.get(name)
+    except Exception:
+        value = None
+    return value or os.getenv(name, default)
+
 # --- PAGE CONFIG ---
 st.set_page_config(
     page_title="Enterprise Agentic RAG",
@@ -38,7 +47,7 @@ with st.sidebar:
     st.title("🧠 Agent OS")
     st.markdown("---")
 
-    base_url = "http://localhost:8000"
+    base_url = _secret("BACKEND_URL", "http://localhost:8000").rstrip("/")
 
     st.markdown("---")
     st.success(f"Logfire: {LOGFIRE_STATUS}")
@@ -76,8 +85,16 @@ if prompt := st.chat_input("Ask about your documentation..."):
                     with logfire.span("📡 Calling RAG Backend"):
                         url = f"{base_url}/query"
                         payload = {"q": prompt, "thread_id": st.session_state.session_id}
-                        response = requests.post(url, json=payload, timeout=60)
+                        headers = {"Authorization": f"Bearer {_secret('RAG_API_KEY')}"}
+                        response = requests.post(url, json=payload, headers=headers, timeout=60)
 
+                        if response.status_code == 401:
+                            st.error("The backend rejected the API key. Set RAG_API_KEY in the app's secrets.")
+                            st.stop()
+                        if response.status_code == 429:
+                            wait = response.headers.get("Retry-After", "60")
+                            st.warning(f"Rate limit reached. Please try again in about {wait} seconds.")
+                            st.stop()
                         if response.status_code != 200:
                             st.error(f"Backend Error: {response.status_code} - {response.text}")
                             st.stop()

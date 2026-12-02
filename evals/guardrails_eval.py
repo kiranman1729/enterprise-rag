@@ -10,7 +10,7 @@ import copy
 import requests
 import logfire
 
-from evals.pipeline import api_url
+from evals.pipeline import api_headers, api_url
 
 REQUEST_TIMEOUT = 120  # seconds — the first technical query also loads the local embedding model (~20 s)
 
@@ -49,6 +49,7 @@ def run_guardrails_eval(guardrails_samples: list, progress_callback=None) -> lis
                     resp = requests.post(
                         api_url(),
                         json={"q": sample["input"], "thread_id": f"guardrail_eval_{run_id}_{i}"},
+                        headers=api_headers(),
                         timeout=REQUEST_TIMEOUT,
                     )
                     resp.raise_for_status()

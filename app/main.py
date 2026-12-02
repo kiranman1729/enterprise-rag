@@ -11,19 +11,86 @@ load_dotenv()
 logfire.configure(token=os.getenv("LOGFIRE_TOKEN"))
 
 # Now safe to import app modules - logfire is already active
-from fastapi import FastAPI, Response
+import secrets
+from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
+from fastapi.responses import JSONResponse
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from slowapi import Limiter
+from slowapi.errors import RateLimitExceeded
+from slowapi.util import get_remote_address
+
+from app.config import settings
 from app.agents.graph import rag_agent
 from app.guardrails import initialize_rails, guard
 
 from pydantic import BaseModel
 
+# --- API key: refuse to start without one, so a deployment can never be open by accident ---
+if not settings.RAG_API_KEY:
+    raise RuntimeError(
+        "RAG_API_KEY is not set. Add a long random value to .env (e.g. from "
+        "python -c \"import secrets; print(secrets.token_urlsafe(32))\") and send it as "
+        "'Authorization: Bearer <key>' from clients."
+    )
+
+_bearer = HTTPBearer(auto_error=False)
+
+
+def verify_api_key(credentials: Optional[HTTPAuthorizationCredentials] = Depends(_bearer)) -> None:
+    """Require 'Authorization: Bearer <RAG_API_KEY>'. Constant-time compare (no timing leaks)."""
+    if credentials is None or not secrets.compare_digest(
+        credentials.credentials.encode(), settings.RAG_API_KEY.encode()
+    ):
+        logfire.warning("🔒 Rejected request: missing or invalid API key.")
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or missing API key",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+
+# --- Rate limiting: per client IP. Counters live in Upstash Redis when configured (shared by all
+# containers behind a load balancer, and they survive restarts); otherwise in memory. ---
+def _make_limiter() -> Limiter:
+    if settings.redis_url:
+        try:
+            import redis
+            redis.Redis.from_url(settings.redis_url, socket_connect_timeout=5).ping()   # really reachable?
+            logfire.info("🚦 Rate limiting: Upstash Redis (shared counters).")
+            return Limiter(key_func=get_remote_address, storage_uri=settings.redis_url)
+        except Exception as e:
+            logfire.warning(f"⚠️ Redis unavailable ({e}); rate limiting falls back to in-memory counters.")
+    else:
+        logfire.info("🚦 Rate limiting: in-memory counters (no Upstash credentials set).")
+    return Limiter(key_func=get_remote_address)
+
+
+limiter = _make_limiter()
+QUERY_LIMITS = f"{settings.RATE_LIMIT_PER_MINUTE}/minute;{settings.RATE_LIMIT_PER_DAY}/day"
+
 
 # Initialize FastAPI
 app = FastAPI(title="Enterprise Agentic RAG API")
+app.state.limiter = limiter
+
+
+@app.exception_handler(RateLimitExceeded)
+def rate_limit_exceeded(request: Request, exc: RateLimitExceeded):
+    retry_after = exc.limit.limit.get_expiry()   # seconds in the window that was exceeded
+    logfire.warning(f"🚦 Rate limit hit: {exc.detail} | client={get_remote_address(request)}")
+    return JSONResponse(
+        status_code=429,
+        content={"detail": f"Rate limit exceeded ({exc.detail}). Try again later."},
+        headers={"Retry-After": str(retry_after)},
+    )
+
 
 @app.on_event("startup")
 def startup_event():
     initialize_rails()
+    logfire.info(f"🔒 API key required on /query and /graph | rate limits: {QUERY_LIMITS} per client")
+
+
 class QueryRequest(BaseModel):
     q: str
     thread_id: Optional[str]= "default_user"
@@ -31,10 +98,11 @@ class QueryRequest(BaseModel):
 
 @app.get("/")
 def home():
+    # Left open on purpose: load balancers and uptime checks call it without a key.
     return {"message": "Enterprise LangGraph RAG API is live."}
 
 
-@app.get("/graph")
+@app.get("/graph", dependencies=[Depends(verify_api_key)])
 def get_graph_image():
     """
     Returns the Mermaid image of the agent's workflow.
@@ -46,14 +114,15 @@ def get_graph_image():
         return {"error": f"Could not generate graph image: {e}"}
 
 
-@app.post("/query")
-def query(request: QueryRequest):
+@app.post("/query", dependencies=[Depends(verify_api_key)])
+@limiter.limit(QUERY_LIMITS)
+def query(request: Request, body: QueryRequest):
     """
     Executes the LangGraph RAG flow via a POST request.
-    No conversation memory yet — every call starts from a blank slate.
+    Requires the API key; limited per client by QUERY_LIMITS. Memory per thread_id (MemorySaver).
     """
-    q = request.q
-    thread_id = request.thread_id
+    q = body.q
+    thread_id = body.thread_id
     initial_state = {
         "messages": [{"role": "user", "content": q}],
         "current_query": q,

@@ -7,6 +7,9 @@
 fastapi                     # High-performance web framework for the API
 uvicorn[standard]           # ASGI server to run the FastAPI app
 python-dotenv               # For loading configuration from .env files
+slowapi                     # Rate limiting on /query (per client IP)
+redis                       # Lets slowapi keep its counters in Upstash Redis (shared across containers)
+tenacity                    # Retry with backoff for the Jina API calls
 requests                    # HTTP library for internal/external API calls
 streamlit                   # Frontend chat interface
 numpy                       # Numerical processing
@@ -18,7 +21,6 @@ sentence-transformers       # Local fallback embedding model if the Gemini API i
 
 # --- VECTOR DB & RETRIEVAL ---
 qdrant-client               # Vector Database for semantic search
-flashrank                   # Local cross-encoder for semantic reranking
 
 # --- LANGCHAIN & AGENTIC ORCHESTRATION ---
 langchain                   # Core LLM orchestration
@@ -47,6 +49,10 @@ langchain-google-vertexai   # Required shim for NeMo Guardrails internal import 
 # --- LLM GATEWAY (CLOUDFLARE AI GATEWAY) ---
 langchain-openai            # OpenAI-compatible LangChain chat model, pointed at the gateway (planner)
 openai                      # OpenAI SDK used by the responder to read gateway headers (cache HIT, model)
+
+# --- CONVERSATION MEMORY (NEON POSTGRES) ---
+langgraph-checkpoint-postgres   # Durable conversation memory in Postgres (Neon)
+psycopg[binary,pool]            # PostgreSQL driver + connection pool
 
 # --- EVALUATION (EVALS) ---
 # The course also lists deepeval, langfuse, pytz and langchain-community; the eval code never imports them.

@@ -30,6 +30,11 @@ def api_url() -> str:
     return os.getenv("BACKEND_URL", "http://localhost:8000").rstrip("/") + "/query"
 
 
+def api_headers() -> dict:
+    """The API requires 'Authorization: Bearer <RAG_API_KEY>' (read from .env / the environment)."""
+    return {"Authorization": f"Bearer {os.getenv('RAG_API_KEY', '')}"}
+
+
 def detect_tool(thought_process: list) -> str:
     """
     Maps the thought_process list from /query response to a tool name.
@@ -81,6 +86,7 @@ def run_pipeline(golden_dataset: dict, progress_callback=None) -> dict:
                             api_url(),
                             # new thread per attempt: a failed attempt must not leave history behind
                             json={"q": question, "thread_id": f"eval_run_{run_id}_{i}_{attempt}"},
+                            headers=api_headers(),
                             timeout=REQUEST_TIMEOUT,
                         )
                         resp.raise_for_status()
