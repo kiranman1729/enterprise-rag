@@ -1,0 +1,31 @@
+# Run the whole app locally in containers:  docker compose up --build
+# API  -> http://localhost:8000      UI -> http://localhost:8501
+# Qdrant, Neon, Upstash and the Cloudflare gateway are hosted services, so there is nothing to start for them.
+services:
+  api:
+    build: .
+    ports:
+      - "${API_PORT:-8000}:8080"
+    env_file: .env             # keys stay in .env, never inside the image
+    environment:
+      STRICT_STARTUP: "true"   # like a real deployment: refuse to start if a required service is down
+      LOGFIRE_IGNORE_NO_CONFIG: "1"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/health')"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+
+  ui:
+    build: .
+    ports:
+      - "${UI_PORT:-8501}:8501"
+    env_file: .env
+    environment:
+      BACKEND_URL: http://api:8080   # container-to-container address
+      LOGFIRE_IGNORE_NO_CONFIG: "1"
+    depends_on:
+      api:
+        condition: service_healthy
+    command: ["streamlit", "run", "ui/app.py", "--server.port", "8501", "--server.address", "0.0.0.0"]

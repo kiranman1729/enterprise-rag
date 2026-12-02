@@ -1,0 +1,31 @@
+# Secrets: never bake them into an image (images get pushed to a registry)
+.env
+.env.*
+!.env.example
+
+# Python artifacts and virtual environments
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+build/
+dist/
+*.egg-info/
+
+# Not needed at runtime
+.git/
+.gitignore
+.vscode/
+.idea/
+.claude/
+.logfire/
+DATA/
+processed_data/
+evals/
+tests/
+DOCS/
+notebooks/
+app/ingestion/
+*.md
+*.log
+.DS_Store

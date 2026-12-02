@@ -3,7 +3,6 @@ import time
 import logfire
 import requests
 from tenacity import before_sleep_log, retry, stop_after_attempt, wait_exponential
-from langchain_google_genai import GoogleGenerativeAIEmbeddings
 
 from app.config import settings
 
@@ -38,6 +37,7 @@ def _load_jina():
 
 
 def _load_gemini():
+    from langchain_google_genai import GoogleGenerativeAIEmbeddings   # only needed for EMBEDDING_MODEL='gemini'
     model = GoogleGenerativeAIEmbeddings(
         model="models/gemini-embedding-2-preview",
         google_api_key=settings.GEMINI_API_KEY,

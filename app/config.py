@@ -75,6 +75,11 @@ class Settings:
         host = self.UPSTASH_REDIS_REST_URL.replace("https://", "").replace("http://", "")
         return f"rediss://default:{self.UPSTASH_REDIS_REST_TOKEN}@{host}:6379"
 
+    # --- STARTUP BEHAVIOUR ---
+    # true = the API refuses to start when a required service (Qdrant, gateway, Jina, and Postgres/Redis
+    # if configured) is unreachable. Use it in deployments so a broken container never takes traffic.
+    STRICT_STARTUP = os.getenv("STRICT_STARTUP", "false").strip().lower() == "true"
+
     # --- API SECURITY ---
     # Clients must send "Authorization: Bearer <RAG_API_KEY>" to /query and /graph.
     # There is deliberately no "no key = open API" mode: main.py refuses to start without it,

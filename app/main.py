@@ -8,10 +8,13 @@ from dotenv import load_dotenv
 from typing import Optional
 
 load_dotenv()
-logfire.configure(token=os.getenv("LOGFIRE_TOKEN"))
+# "if-token-present": send traces only when a token exists (local login credentials or LOGFIRE_TOKEN);
+# without either (e.g. inside a container) the app still starts and just logs to the console.
+logfire.configure(token=os.getenv("LOGFIRE_TOKEN"), send_to_logfire="if-token-present")
 
 # Now safe to import app modules - logfire is already active
 import secrets
+import uuid
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -22,6 +25,9 @@ from slowapi.util import get_remote_address
 from app.config import settings
 from app.agents.graph import rag_agent
 from app.guardrails import initialize_rails, guard
+from app.health import router as health_router, ready_router
+from app.logging import set_request_id
+from app.services.health.connection_checker import check_all_connections, log_connection_summary, required_ok
 
 from pydantic import BaseModel
 
@@ -85,10 +91,29 @@ def rate_limit_exceeded(request: Request, exc: RateLimitExceeded):
     )
 
 
+@app.middleware("http")
+async def request_id_middleware(request: Request, call_next):
+    """One id per request (taken from X-Request-ID if the caller sends one), echoed in the response."""
+    rid = request.headers.get("x-request-id") or uuid.uuid4().hex[:12]
+    set_request_id(rid)
+    with logfire.span("request {rid}", rid=rid):
+        response = await call_next(request)
+    response.headers["X-Request-ID"] = rid
+    return response
+
+
 @app.on_event("startup")
 def startup_event():
     initialize_rails()
     logfire.info(f"🔒 API key required on /query and /graph | rate limits: {QUERY_LIMITS} per client")
+    results = check_all_connections(use_cache=False)
+    log_connection_summary(results)
+    if settings.STRICT_STARTUP and not required_ok(results):
+        raise RuntimeError("STRICT_STARTUP is on and a required external service is unavailable (see log above).")
+
+
+app.include_router(health_router)
+app.include_router(ready_router(verify_api_key))
 
 
 class QueryRequest(BaseModel):
