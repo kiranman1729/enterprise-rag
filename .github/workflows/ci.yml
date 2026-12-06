@@ -3,6 +3,7 @@ name: CI
 on:
   push:
   pull_request:
+  workflow_dispatch:      # "Run workflow" button in the Actions tab
 
 jobs:
   test:
@@ -27,3 +28,85 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build the image (not pushed)
         run: docker build -t enterprise-rag:ci .
+
+  # CD: ship to AWS ECS. Runs only after both jobs above pass, and only for the deployment branch
+  # (never for pull requests). The AWS role's trust policy also allows only this repo + branch.
+  deploy:
+    needs: [test, docker-build]
+    if: github.ref == 'refs/heads/stage-7-deployment' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: deploy-ecs            # one deploy at a time; a newer push waits, never cancels a running one
+      cancel-in-progress: false
+    permissions:
+      id-token: write              # lets this job ask GitHub for a signed OIDC token (the "ID card")
+      contents: read
+    env:
+      AWS_REGION: ap-southeast-2
+      ECR_REPOSITORY: enterprise-rag
+      ECS_CLUSTER: rag-cluster
+    steps:
+      - uses: actions/checkout@v4
+
+      # Swap the OIDC token for temporary AWS keys (about 1 hour). No AWS keys are stored in GitHub.
+      - name: Log in to AWS
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}   # repo variable: Settings > Secrets and variables > Actions > Variables
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Log in to ECR
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      # Tag = commit id, so every deploy is traceable to the exact code (and easy to roll back).
+      - name: Build and push the image
+        id: image
+        env:
+          IMAGE: ${{ steps.ecr.outputs.registry }}/${{ env.ECR_REPOSITORY }}:${{ github.sha }}
+        run: |
+          docker build -t "$IMAGE" .
+          docker push "$IMAGE"
+          echo "uri=$IMAGE" >> "$GITHUB_OUTPUT"
+
+      # Start from the task definitions registered in AWS (latest revision), so no account id,
+      # secret ARN or load balancer address has to live in this public repo.
+      - name: Download the current task definitions
+        run: |
+          aws ecs describe-task-definition --task-definition rag-api --query taskDefinition --output json > rag-api-td.json
+          aws ecs describe-task-definition --task-definition rag-ui  --query taskDefinition --output json > rag-ui-td.json
+
+      - name: Put the new image into the rag-api task definition
+        id: td-api
+        uses: aws-actions/amazon-ecs-render-task-definition@v1
+        with:
+          task-definition: rag-api-td.json
+          container-name: api
+          image: ${{ steps.image.outputs.uri }}
+
+      - name: Put the new image into the rag-ui task definition
+        id: td-ui
+        uses: aws-actions/amazon-ecs-render-task-definition@v1
+        with:
+          task-definition: rag-ui-td.json
+          container-name: ui
+          image: ${{ steps.image.outputs.uri }}
+
+      # Register a new revision and point the service at it. ECS then does a rolling update:
+      # new container starts, load balancer health check passes, old container stops.
+      # If new containers keep failing, the service's circuit breaker rolls back.
+      - name: Deploy rag-api
+        uses: aws-actions/amazon-ecs-deploy-task-definition@v2
+        with:
+          task-definition: ${{ steps.td-api.outputs.task-definition }}
+          service: rag-api
+          cluster: ${{ env.ECS_CLUSTER }}
+          wait-for-service-stability: true
+
+      - name: Deploy rag-ui
+        uses: aws-actions/amazon-ecs-deploy-task-definition@v2
+        with:
+          task-definition: ${{ steps.td-ui.outputs.task-definition }}
+          service: rag-ui
+          cluster: ${{ env.ECS_CLUSTER }}
+          wait-for-service-stability: true
