@@ -14,6 +14,12 @@
 > - **Groq free-tier rate limits (8,000 tokens/minute per model):** one question uses ~4–6k tokens, so the pipeline waits 30 s between questions (course: 10 s) and retries a failed query up to 3 times, 60 s apart; the judge waits 60 s and retries (up to 3 attempts) on a 429. Don't run the eval while you are also using the app heavily — the app's fallback model (`gpt-oss-20b`) is the judge model.
 > - **The evals found a real bug:** the planner's off-topic scope ("Kubernetes, Intel, networking") was narrower than the documents, so the 3 Databricks questions and a Redis work-queue question were refused. The scope now lives in `settings.KNOWLEDGE_SCOPE` (`app/config.py`), shared by the planner and the responder's scope rules.
 
+> **Changes 2026-12-09 (all optional; with no settings the behaviour above is unchanged):**
+> - **Every judge and pacing setting can come from the environment** (`.env` or the shell): judge endpoint, model, key, token cap, how much text the judge sees, batch size and cooldowns. See [Results (2026-12-09)](#results-2026-12-09) → "How to re-run".
+> - **A failed batch is retried one sample at a time**, so with `EVAL_BATCH_SIZE` above 1 one bad sample can't blank the whole batch.
+> - **`EVAL_JUDGE_REASONING=off`** turns off hidden reasoning on OpenRouter models where it is optional (e.g. Nemotron). With reasoning on and full-length answers, the judge spent the whole token cap (even 16,384) on reasoning and never finished its JSON (`IncompleteOutputException`, 3–5 min per call); with it off, the same call took 66 s.
+> - **The 2 × 300-character cut made the scores much lower than the app deserves** — see the two runs compared in [Results (2026-12-09)](#results-2026-12-09).
+
 ---
 
 ## What Are Evals?
@@ -1031,6 +1037,108 @@ This penalises **both** missing tools (recall failure) and extra tools (precisio
 | After adding or modifying tools | Tool Correctness |
 | Before any production release | All 6 |
 | After updating the knowledge base | Context Recall + Faithfulness |
+
+---
+
+## Results (2026-12-09)
+
+Two full runs on the same 15-question golden set and the same app. **The app was not changed between them; only the measurement was.**
+
+### The two runs
+
+| | Run 1 — course settings | Run 2 — full text |
+|---|---|---|
+| Judge | `openai/gpt-oss-20b` on Groq (reasoning on, `max_tokens` 4,096) | `nvidia/nemotron-3.5-super-vl:free` on OpenRouter (reasoning off, `max_tokens` 16,384) |
+| Context the judge sees | first 2 chunks × 300 characters (~138 tokens per question on average) | all 5 chunks, uncut (~2,395 tokens per question on average) |
+| Answer the judge sees | first 300 characters | full answer (93–9,427 characters) |
+| Pacing | 1 sample at a time, 40 s between samples, 62 s between metrics | 3 samples at a time, no cooldowns |
+| Time | 79 min in total (scoring ≈ 68 min) | Phase 1 + guardrails ≈ 11 min, scoring 11.4 min |
+| Cost | $0 (Groq free tier) | $0 (free model) |
+
+**Why run 1 cut the text:** Groq's free tier allows 8,000 tokens per minute and 200,000 tokens per day per model.
+One full-text judge request for question 4 would carry 5,379 tokens of chunks alone, plus the answer, the RAGAS
+instructions and the judge's reply. Even with the cut, the day's 200,000 tokens ran out during run 1 (the app's own
+Groq calls count against the same budget): Answer Correctness for questions 11–15 had to be scored afterwards with
+a second Groq account's key (same judge model).
+
+**Why run 2 could send everything:** OpenRouter's free models are limited by requests (20 per minute, and
+1,000 per day once at least $10 of credits has been bought), not by tokens, and Nemotron accepts 1M tokens of context.
+
+### Scores
+
+| Metric | Run 1 (2 × 300 chars) | **Run 2 (full text)** |
+|---|---|---|
+| Faithfulness | 0.181 | **0.602** |
+| Answer relevancy | 0.771 | **0.861** |
+| Context precision | 0.433 | **0.880** |
+| Context recall | 0.311 | **0.967** |
+| Answer correctness | 0.500 | **0.563** |
+| Tool correctness | 1.000 | **1.000** |
+| Guardrails (6 tests) | 6/6 | **6/6** |
+
+**Example of what the cut hid (question 2, `parallelism` in `job-wq-2`):** the fact `parallelism: 2` sits at
+character 1,144 of chunk 1. Run 1's judge saw characters 0–300 of that chunk (Python worker code) and scored
+faithfulness 0 and context recall 0. Run 2's judge saw all 5 chunks in full: context recall 1.0, faithfulness 0.882.
+
+### Run 2 per question
+
+| # | Question | Answer chars | Faithfulness | Relevancy | Ctx precision | Ctx recall | Correctness |
+|---|---|---|---|---|---|---|---|
+| 1 | How do you start Redis for a Kubernetes work queue? | 2,972 | 0.381 | 0.968 | 1.0 | 1.0 | 0.392 |
+| 2 | What does the parallelism field do in the job-wq-2 manifest? | 2,979 | 0.882 | 0.824 | 1.0 | 1.0 | 0.908 |
+| 3 | How do you fill the Redis work queue with tasks? | 3,170 | 0.750 | 0.784 | 1.0 | 1.0 | 0.332 |
+| 4 | What is the difference between HPA and VPA? | 9,427 | 0.731 | 0.762 | 1.0 | 1.0 | 0.330 |
+| 5 | How do you install the Metrics Server? | 7,746 | 0.188 | 0.757 | 1.0 | 1.0 | 0.276 |
+| 6 | Which kubectl commands confirm that the Metrics Server works? | 3,577 | 0.000 | 0.861 | 0.0 | 0.5 | 0.324 |
+| 7 | What Databricks CLI command retrieves a job definition? | 547 | 0.625 | 0.890 | 1.0 | 1.0 | 0.653 |
+| 8 | When should you use the Databricks REST API? | 4,222 | 0.542 | 0.982 | 1.0 | 1.0 | 0.360 |
+| 9 | What are the three main Databricks developer tools for jobs? | 575 | 0.900 | 0.940 | 1.0 | 1.0 | 0.963 |
+| 10 | What are the valid restart policy values for a Job? | 1,018 | 1.000 | 0.936 | 0.7 | 1.0 | 0.947 |
+| 11 | What are the completions and parallelism fields of a Job? | 3,241 | 0.733 | 0.862 | 1.0 | 1.0 | 0.387 |
+| 12 | Which Kubernetes API group does a Job resource belong to? | 93 | 1.000 | 0.989 | 1.0 | 1.0 | 0.709 |
+| 13 | How do you start a local Kubernetes cluster? | 2,968 | 0.583 | 0.892 | 0.5 | 1.0 | 0.512 |
+| 14 | What kubectl command checks the status of a Job? | 530 | 0.444 | 0.577 | 1.0 | 1.0 | 0.649 |
+| 15 | How do you verify the core Kubernetes components are running? | 3,483 | 0.273 | 0.895 | 1.0 | 1.0 | 0.696 |
+
+(Questions shortened; the exact wording is in `evals/golden_dataset.json`.)
+
+### What the results say
+
+- **Retrieval is strong.** Context recall 0.967 and precision 0.880: for almost every question, the facts of
+  the expected answer are in the top 5 reranked chunks.
+- **Long answers are the weak spot.** Answers under ~1,000 characters (questions 7, 9, 10, 12, 14) average
+  0.79 faithfulness and 0.78 correctness; the other ten (about 3,000–9,400 characters) average 0.51 and 0.45. Long
+  answers add details that are not in the retrieved chunks (faithfulness) or not in the short reference
+  answer (correctness). This is a pattern across 15 questions, not a proven cause.
+- **Question 6 is the one real retrieval miss:** none of the 5 chunks was judged useful for the expected answer
+  (precision 0), only half of the expected facts were found in them (recall 0.5), and none of the answer's claims
+  are supported by them (faithfulness 0).
+
+### Caveats
+
+- **Run 2 changed the judge *and* the amount of text at once**, so the jump from run 1 can't be split between
+  the two. Scoring run 2's saved answers with Nemotron on the 2 × 300 cut would separate them (not done yet).
+- **Run 2's judge ran with reasoning off** (needed to finish on long answers); it may be slightly less careful.
+- **15 questions and 6 guardrail tests are small samples.**
+
+### How to re-run
+
+1. Start the backend with the Cloudflare cache off: `GATEWAY_SKIP_CACHE=true uvicorn app.main:app --port 8000`.
+2. Put the settings you want in `.env` (or the shell), then `streamlit run evals/app.py`.
+
+| Setting | Default (run 1) | Run 2 value | What it does |
+|---|---|---|---|
+| `JUDGE_BASE_URL` | Groq's OpenAI-compatible URL | `https://openrouter.ai/api/v1` | where the judge model is called |
+| `JUDGE_MODEL` | `openai/gpt-oss-20b` | `nvidia/nemotron-3.5-super-vl:free` | the judge model |
+| `JUDGE_API_KEY` | falls back to `JUDGE_GROQ`, then `GROQ_API_KEY` | your OpenRouter key | key for the judge endpoint |
+| `EVAL_JUDGE_MAX_TOKENS` | `4096` | `16384` | judge output cap (hidden reasoning counts against it) |
+| `EVAL_JUDGE_REASONING` | (unset) | `off` | OpenRouter only: turn the judge's reasoning off |
+| `EVAL_CONTEXT_LIMIT` | `2` | `0` | chunks sent to the judge (`0` = all) |
+| `EVAL_CONTEXT_TRUNCATE` | `300` | `0` | characters kept per chunk (`0` = whole chunk) |
+| `EVAL_RESPONSE_TRUNCATE` | `300` | `0` | characters of each answer kept in Phase 1 (`0` = whole answer) |
+| `EVAL_BATCH_SIZE` | `1` | `3` | samples judged at the same time |
+| `EVAL_COOLDOWN_MINI` | `40` | `0` | seconds between batches |
+| `EVAL_COOLDOWN_STANDARD` | `62` | `0` | seconds between metrics |
 
 ---
 

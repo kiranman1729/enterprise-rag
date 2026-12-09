@@ -28,26 +28,51 @@ from ragas.metrics.collections import (
     AnswerCorrectness,
 )
 
+def _env_int(name: str, default: int) -> int:
+    value = (os.getenv(name) or "").strip()
+    return int(value) if value else default
+
+
+def _env_limit(name: str, default: int):
+    """A size limit from the environment; 0 means 'no limit' (None, so slicing keeps everything)."""
+    value = _env_int(name, default)
+    return None if value == 0 else value
+
+
+# Every setting below can be overridden from the environment; the defaults are the Groq free-tier setup.
+# Example (OpenRouter judge, full text, 3 samples at a time):
+#   JUDGE_BASE_URL=https://openrouter.ai/api/v1  JUDGE_MODEL=nvidia/nemotron-3.5-super-vl:free
+#   JUDGE_API_KEY=<openrouter key>  EVAL_CONTEXT_LIMIT=0  EVAL_CONTEXT_TRUNCATE=0
+#   EVAL_BATCH_SIZE=3  EVAL_COOLDOWN_MINI=0  EVAL_COOLDOWN_STANDARD=0
 GROQ_BASE_URL = "https://api.groq.com/openai/v1"
+JUDGE_BASE_URL = os.getenv("JUDGE_BASE_URL") or GROQ_BASE_URL
 # The course used llama-3.1-8b-instant, which Groq retired in August 2026.
 # gpt-oss-20b was tested as the RAGAS judge with all 5 LLM metrics (2026-12-02).
-JUDGE_MODEL = "openai/gpt-oss-20b"
-COOLDOWN_STANDARD = 62
-COOLDOWN_MINI = 40       # between individual samples — lets sliding TPM window recover (~2,800 tok/sample)
-GENERAL_BATCH_SIZE = 1  # one sample at a time: abatch_score fires calls concurrently per sample,
-                         # so batch>1 stacks multiple samples' async calls inside the same second
+JUDGE_MODEL = os.getenv("JUDGE_MODEL") or "openai/gpt-oss-20b"
+COOLDOWN_STANDARD = _env_int("EVAL_COOLDOWN_STANDARD", 62)
+COOLDOWN_MINI = _env_int("EVAL_COOLDOWN_MINI", 40)  # between batches — lets Groq's sliding TPM window recover (~2,800 tok/sample)
+GENERAL_BATCH_SIZE = _env_int("EVAL_BATCH_SIZE", 1)  # Groq: one sample at a time, because abatch_score fires a
+                         # batch's calls concurrently, and batch>1 stacks several samples' tokens into the same second
 JUDGE_ATTEMPTS = 3      # per batch; a rate-limited (429) attempt waits 60 s before the next one
-CONTEXT_TRUNCATE = 300  # chars per context chunk — reduces single request from ~7,700 to ~400 tokens
-CONTEXT_LIMIT = 2       # number of context chunks passed to RAGAS per sample
+CONTEXT_TRUNCATE = _env_limit("EVAL_CONTEXT_TRUNCATE", 300)  # chars per chunk (Groq: ~7,700 -> ~400 tokens per request)
+CONTEXT_LIMIT = _env_limit("EVAL_CONTEXT_LIMIT", 2)          # chunks passed to RAGAS per sample
 
 
 def _build_judge():
-    api_key = os.getenv("JUDGE_GROQ") or os.getenv("GROQ_API_KEY")
-    client = AsyncOpenAI(api_key=api_key, base_url=GROQ_BASE_URL)
+    api_key = os.getenv("JUDGE_API_KEY") or os.getenv("JUDGE_GROQ") or os.getenv("GROQ_API_KEY")
+    client = AsyncOpenAI(api_key=api_key, base_url=JUDGE_BASE_URL)
     # gpt-oss is a reasoning model: its hidden reasoning counts against max_tokens. With RAGAS's
     # default of 1024 the JSON answer got cut off ("Failed to validate JSON"); RAGAS's own docs
     # say reasoning models need 4096+ for structured output.
-    llm = llm_factory(JUDGE_MODEL, provider="openai", client=client, max_tokens=4096)
+    # Full-length answers need more: Faithfulness lists every claim of the answer as JSON, and a
+    # 3,000-9,000-char answer's list ran past 4,096 tokens (IncompleteOutputException). EVAL_JUDGE_MAX_TOKENS overrides.
+    extra = {}
+    if (os.getenv("EVAL_JUDGE_REASONING") or "").strip().lower() == "off":
+        # OpenRouter only: models with optional reasoning (e.g. Nemotron) otherwise spent the whole
+        # token cap on hidden reasoning before writing the JSON (16,384 tokens and 3-5 min per call).
+        extra["extra_body"] = {"reasoning": {"enabled": False}}
+    llm = llm_factory(JUDGE_MODEL, provider="openai", client=client,
+                      max_tokens=_env_int("EVAL_JUDGE_MAX_TOKENS", 4096), **extra)
     embeddings = HuggingFaceEmbeddings(
         model="sentence-transformers/all-MiniLM-L6-v2",
         use_api=False,
@@ -55,6 +80,8 @@ def _build_judge():
     return llm, embeddings
 
 async def _cooldown(seconds: int, label: str, status_cb=None):
+    if seconds <= 0:
+        return
     msg = f"⏳ {seconds}s cooldown after {label} (Groq TPM buffer)..."
     if status_cb:
         status_cb(msg)
@@ -142,6 +169,18 @@ async def _batched_score(metric, inputs: list, samples: list, status_cb=None, la
                     break            # a non-rate-limit error that repeats won't fix itself
                 if rate_limited and attempt < JUDGE_ATTEMPTS:
                     await asyncio.sleep(60)   # Groq free tier: let the per-minute token window reset
+        if scores is None and len(batch) > 1:
+            # One bad sample shouldn't blank the whole batch: score the batch's samples one at a time.
+            scores = []
+            for inp in batch:
+                if inp.get("retrieved_contexts") == []:
+                    scores.append(SimpleNamespace(value=0.0))
+                    continue
+                try:
+                    scores.extend(await metric.abatch_score([inp]))
+                except Exception as e:
+                    logfire.warning(f"⚠️ {label} single-sample retry failed: {str(e)[:200]}")
+                    scores.append(None)
         all_scores.extend(scores if scores is not None else [None] * len(batch))
     return all_scores
 

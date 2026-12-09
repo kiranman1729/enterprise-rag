@@ -13,7 +13,8 @@ import os
 import requests
 import logfire
 
-RESPONSE_TRUNCATE = 300
+# Chars of each live answer kept for the judge; EVAL_RESPONSE_TRUNCATE=0 keeps the full answer.
+RESPONSE_TRUNCATE = int((os.getenv("EVAL_RESPONSE_TRUNCATE") or "300").strip()) or None
 # Groq free tier: 8,000 tokens/minute per model, and one question (planner + responder with up to
 # 12,000 chars of context, plus gpt-oss reasoning) uses roughly 4-6k tokens. The course's 10 s gap
 # was too short for that (429 errors), so wait longer and retry failed queries.
